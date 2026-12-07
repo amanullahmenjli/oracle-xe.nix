@@ -27,10 +27,14 @@ let
     PIDFILE="$STATE/vm.pid"
     export LOG
 
+    # -F /dev/null: ignore the system and user ssh_config. Fedora's
+    # crypto-policies config uses options (GSSAPIKexAlgorithms) that this
+    # openssh does not know, which makes every connection fail.
+    SSH_OPTS=(-F /dev/null -p "$SSH_PORT" -i "$KEY"
+      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR)
+
     vm_ssh() {
-      ssh -q -p "$SSH_PORT" -i "$KEY" \
-        -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-        -o LogLevel=ERROR -o ConnectTimeout=5 -o BatchMode=yes \
+      ssh -q "''${SSH_OPTS[@]}" -o ConnectTimeout=5 -o BatchMode=yes \
         root@127.0.0.1 "$@"
     }
 
@@ -118,8 +122,7 @@ let
           echo "oracle-xe service: ''${svc:-unreachable}"
           ;;
         log) exec tail -n 50 -f "$LOG" ;;
-        ssh) shift; exec ssh -t -p "$SSH_PORT" -i "$KEY" -o StrictHostKeyChecking=no \
-               -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR root@127.0.0.1 "$@" ;;
+        ssh) shift; exec ssh -t "''${SSH_OPTS[@]}" root@127.0.0.1 "$@" ;;
         console)
           if [ -n "$(vm_pid)" ]; then echo "The VM is already running in the background; use 'oracle-xe ssh'." >&2; exit 1; fi
           prepare
@@ -163,9 +166,7 @@ let
       if [ -t 0 ] && [ -t 1 ]; then tty=-t; fi
 
       # shellcheck disable=SC2029 # the arguments are quoted for the remote shell on purpose
-      exec ssh "$tty" -q -p "$SSH_PORT" -i "$KEY" \
-        -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-        -o LogLevel=ERROR -o ConnectTimeout=5 -o BatchMode=yes \
+      exec ssh "$tty" -q "''${SSH_OPTS[@]}" -o ConnectTimeout=5 -o BatchMode=yes \
         root@127.0.0.1 "xe-remote $(printf '%q ' "$HOME" "$PWD" "$@")"
     '';
   };
