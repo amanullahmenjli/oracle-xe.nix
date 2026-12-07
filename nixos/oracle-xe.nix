@@ -150,7 +150,10 @@ in
 
         ${pkg}/bin/lsnrctl start
 
-        if [ ! -e ${stateDir}/.configured ]; then
+        # First start: clone the seed database. The control file marks a
+        # finished clone, so a failure in the steps after it does not clone
+        # again over the existing database on the next start.
+        if [ ! -e ${stateDir}/oradata/XE/control.dbf ]; then
           echo "Creating the XE database from the seed (first start)..."
           sh ${pkg}/config/scripts/XE.sh
           if grep -qs ORA-44410 ${stateDir}/home/config/log/*.log || ! running; then
@@ -158,16 +161,39 @@ in
             tail -n 40 ${stateDir}/home/config/log/*.log >&2 || true
             exit 1
           fi
+        elif ! running; then
+          ${pkg}/bin/sqlplus -s /nolog @${pkg}/config/scripts/startdb.sql
+        fi
+
+        if [ ! -e ${stateDir}/.configured ]; then
           ${pkg}/bin/sqlplus -s / as sysdba <<'SQL'
         whenever sqlerror exit failure
         alter user sys identified by "${cfg.password}";
         alter user system identified by "${cfg.password}";
+        exit
+        SQL
+          # Let XDB's HTTP port (APEX) answer non-local clients, which includes
+          # connections forwarded into a VM. Right after startup the instance
+          # may not have registered with the listener yet, and this fails with
+          # ORA-31112, so register first and retry.
+          xdb_ok=
+          for _ in $(seq 1 12); do
+            if ${pkg}/bin/sqlplus -s / as sysdba <<'SQL'
+        whenever sqlerror exit failure
+        alter system register;
         exec dbms_xdb.setlistenerlocalaccess(false);
         exit
         SQL
+            then
+              xdb_ok=1
+              break
+            fi
+            sleep 5
+          done
+          if [ -z "$xdb_ok" ]; then
+            echo "warning: could not open the XDB HTTP port (APEX) to remote clients; it stays local-only" >&2
+          fi
           touch ${stateDir}/.configured
-        else
-          ${pkg}/bin/sqlplus -s /nolog @${pkg}/config/scripts/startdb.sql
         fi
 
         running || { echo "Oracle XE did not start" >&2; exit 1; }
